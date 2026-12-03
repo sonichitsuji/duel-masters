@@ -157,6 +157,9 @@ const BZ_ZONES = new Set(["bz", "battle", "bzCards"]);
 // zonesToBz は手札を含むことがあり1つに決められないので、出所を見ない側（hand）に倒す。
 const PUT_BZ_FROM_ZONE = { handToBz: "hand", graveToBz: "grave", manaToBz: "mana",
   revealedToBz: "deck", zonesToBz: "hand", playFromHand: "hand" };
+// search は destination で行き先が変わるので、バトルゾーンに出す時だけ「出せない」を見る
+const putBzFromZone = effect =>
+  effect.type === "search" ? (effect.destination === "bz" ? "deck" : null) : PUT_BZ_FROM_ZONE[effect.type];
 
 function zoneCards(state, zone, ctx) {
   switch (zone) {
@@ -450,8 +453,9 @@ export function getEffectCandidates(effect, selfState, otherState, ctx, p1, p2, 
   }
   // クリーチャーを出せない状態（staticDeny の cantPutCreature／各ターンの回数制限）なら、
   // 出す候補からクリーチャーを外す。呪文と同じく「見せてから弾かない」
-  if (PUT_BZ_FROM_ZONE[type]) {
-    const from = type === "playFromHand" ? (effect.zone || "hand") : PUT_BZ_FROM_ZONE[type];
+  const putFrom = putBzFromZone(effect);
+  if (putFrom) {
+    const from = type === "playFromHand" ? (effect.zone || "hand") : putFrom;
     cards = cards.filter(c => {
       if (!isCreatureSide(faceFor(c))) return true;
       // 出す先は「そのカードの持ち主」。owners に無ければこの効果の持ち主のもの
@@ -726,20 +730,31 @@ export function executeEffect(effect, selectedUids, context, ownerPid, p1, setP1
       const matched = selfState.deck.filter(c => matchFilter(c, effect.filter, ctx));
       const take = effect.takeAll ? matched : matched.filter(c => selectedUids.includes(c.uid));
       if (take.length > 0) {
-        const uids = take.map(c => c.uid);
+        // バトルゾーンに出す時は、他の「出す」効果と同じく「クリーチャーを出せない」で間引く（出所は山札）。
+        // 間引かれたカードは山札に残す（取り除く対象と動かす対象を必ずそろえる）
+        const moved = dest === "bz" ? limitPut(ownerPid, take, "deck") : take;
+        const uids = moved.map(c => c.uid);
         setSelf(s => {
           const rest = s.deck.filter(c => !uids.includes(c.uid));
-          const b = { ...s, deck: dest === "deckTop" ? [...take, ...shuffle(rest)] : shuffle(rest) };
-          if (dest === "hand") b.hand = [...s.hand, ...take.map(c => ({ ...c, tapped: false }))];
-          if (dest === "bz")   b.battle = [...s.battle, ...take.map(c => withJustDiver({ ...c, tapped: false, enteredThisTurn: true, summonedThisTurn: entersSick(effect) }))];
-          if (dest === "mana") b.mana = [...s.mana, ...take.map(c => ({ ...c, tapped: !!effect.tapped }))];
+          const b = { ...s, deck: dest === "deckTop" ? [...moved, ...shuffle(rest)] : shuffle(rest) };
+          if (dest === "hand") b.hand = [...s.hand, ...moved.map(c => ({ ...c, tapped: false }))];
+          if (dest === "bz")   b.battle = [...s.battle, ...moved.map(c => withJustDiver({ ...c, tapped: false, enteredThisTurn: true, summonedThisTurn: entersSick(effect) }))];
+          if (dest === "mana") b.mana = [...s.mana, ...moved.map(c => ({ ...c, tapped: !!effect.tapped }))];
           // 「選んだカードの下に置く」。置く先は under で指す（既定はこの能力の持ち主自身）
-          if (dest === "under") b.battle = putUnder(s.battle, underTargetUid(effect, ctx), take);
+          if (dest === "under") b.battle = putUnder(s.battle, underTargetUid(effect, ctx), moved);
           return b;
         });
         const where = dest === "deckTop" ? "山札の上" : dest === "hand" ? "手札"
           : dest === "bz" ? "バトルゾーン" : dest === "under" ? "選んだクリーチャーの下" : "マナ";
-        addLog(`${pid}: 山札から ${take.map(c => c.name).join(", ")} を${where}へ`);
+        if (moved.length) addLog(`${pid}: 山札から ${moved.map(c => c.name).join(", ")} を${where}へ`);
+        else addLog(`${pid}: 山札をシャッフル`);
+        // 山札から直接バトルゾーンに出したクリーチャーの「出た時」も誘発させる
+        // （他の「出す」効果と同じ扱い。method は "put"）
+        if (dest === "bz" && moved.length) {
+          ctx.creatureEnteredBz = [...(ctx.creatureEnteredBz || []),
+            ...moved.map(c => ({ card: c, ownerPid, method: "put" }))];
+          ctx.lastPutBz = moved.map(c => ({ card: c, ownerPid }));
+        }
       } else {
         setSelf(s => ({ ...s, deck: shuffle(s.deck) }));
         addLog(`${pid}: 山札をシャッフル`);
