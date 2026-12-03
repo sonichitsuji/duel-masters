@@ -769,7 +769,7 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
     const setSt=pid==="p1"?setP1:setP2;
     const uids=due.map(c=>c.uid);
     const put=due.map(c=>{const m={...c,tapped:false,faceUp:false,enteredThisTurn:true,
-      summonedThisTurn:!hasKeyword(c,"speedAttacker")};delete m.releaseAtStartOfTurn;return m;});
+      summonedThisTurn:!hasKeyword(c,"speedAttacker")};delete m.releaseAtStartOfTurn;return withJustDiver(m);});
     setSt(s=>({...s,hyper:(s.hyper||[]).filter(c=>!uids.includes(c.uid)),battle:[...s.battle,...put]}));
     addLog(`${pid.toUpperCase()}: 超次元ゾーンから ${put.map(c=>c.name).join("、")} を出した`);
     put.forEach(c=>setTimeout(()=>putCreatureBzRef.current(pid,c,"put",{fromHyper:true}),0));
@@ -1395,7 +1395,7 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
     const bases=[attacker,...(attacker.evolutionBase||[])]
       .map(c=>{const m={...c,tapped:false,faceUp:false};delete m.evolutionBase;return m;});
     // 攻撃を引き継ぐのでタップしたまま。進化なので召喚酔いしない
-    const put={...handCard,tapped:true,enteredThisTurn:true,summonedThisTurn:false,evolutionBase:bases};
+    const put=withJustDiver({...handCard,tapped:true,enteredThisTurn:true,summonedThisTurn:false,evolutionBase:bases});
     const newBattle=activeState.battle.map(c=>c.uid===attacker.uid?put:c);
     setActiveState(s=>({...s,battle:newBattle,hand:s.hand.filter(c=>c.uid!==handCard.uid)}));
     addLog(`[侵略] ${attacker.name} の上に「${handCard.name}」を重ねた（攻撃継続）`);
@@ -1412,7 +1412,7 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
   // 違うのは「入れ替える相手がどこから来て、攻撃クリーチャーがどこへ行くか」だけなので、
   // ゾーンを引数で受けて1本にまとめてある。
   const handleSwapExec=({zone,kind,newCard,attacker,intent,onSwapped})=>{
-    const put={...newCard,tapped:true,enteredThisTurn:true,summonedThisTurn:false};
+    const put=withJustDiver({...newCard,tapped:true,enteredThisTurn:true,summonedThisTurn:false});
     const newBattle=activeState.battle.map(c=>c.uid===attacker.uid?put:c);
     // 入れ替えたクリーチャーは「それを構成するカードすべて」がそのゾーンへ移る。
     // 進化クリーチャーなら下のカードも一緒に（下のカードを消滅させない）
@@ -1458,7 +1458,7 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
     const fromHand=activeState.hand.filter(c=>handUids.includes(c.uid));
     const fromMana=activeState.mana.filter(c=>manaUids.includes(c.uid));
     // ファイナル革命で出したクリーチャーも召喚酔いする
-    const newCards=[...fromHand,...fromMana].map(c=>({ ...c, tapped: false, enteredThisTurn: true, summonedThisTurn: true }));
+    const newCards=[...fromHand,...fromMana].map(c=>withJustDiver({ ...c, tapped: false, enteredThisTurn: true, summonedThisTurn: true }));
     setActiveState(s=>({...s,hand:s.hand.filter(c=>!handUids.includes(c.uid)),mana:s.mana.filter(c=>!manaUids.includes(c.uid)),battle:[...s.battle,...newCards]}));
     addLog(`[FINAL] ファイナル革命！${selected.length}枚をバトルゾーンへ`);
     maybeFlagCantAttack(newCards.map(c=>c.uid),setActiveState,otherState.battle);
