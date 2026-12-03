@@ -19,7 +19,7 @@ const root = path.join(__dirname, "..");
 const TYPES = new Set(["creature","evo_creature","spell","twinpact","tamaseed","castle","field"]);
 const CIVS = new Set(["light","water","darkness","fire","nature","colorless"]);
 const KEYWORDS = new Set(["speedAttacker","wBreaker","tBreaker","blocker","cantAttack","sTrigger","drawOnPlay","revolutionChange","invasion","gStrike","charger","zRush","escape","slayer","guardman","unselectable","machFighter","worldBreaker","justDiver","unattackable","cantLeave"]);
-const TRIGGER_ONS = new Set(["cast","creaturePutBz","castSpell","leave","destroyed","battleDestroy","battleWin","battle","break","attack","block","attackEnd","draw","discard","shieldAdded","shieldLeave","startOfTurn","endOfTurn"]);
+const TRIGGER_ONS = new Set(["cast","play","creaturePutBz","castSpell","leave","destroyed","battleDestroy","battleWin","battle","break","attack","block","attackEnd","draw","discard","shieldAdded","shieldLeave","startOfTurn","endOfTurn"]);
 const TRIGGER_SCOPES = ["this","self","opponent","both"];
 // 旧トリガー名（廃止済み）
 const LEGACY_ONS = new Set(["selfCreaturePlay","opponentCreaturePlay","ownCreatureAttack","selfDraw","opponentDiscard",
@@ -333,14 +333,23 @@ function checkOne(e, where) {
 }
 
 // 召喚元ゾーンの拡張（墓地・マナからの召喚許可）
-function checkSummonFrom(list, where) {
-  if (!Array.isArray(list)) { errors.push(`${where}.summonFrom: 配列である必要があります`); return; }
+// バトルゾーン＋表向きシールドのカードが配る「許可」の検査。
+// summonFrom（墓地・マナから召喚してよい）と freeCast（コストを支払わずに実行してよい）は
+// zone を取るかどうかしか違わないので1本にする（実装側の collectPermissions と対になる）。
+function checkPermissions(list, where, field, { needsZone = false } = {}) {
+  if (!Array.isArray(list)) { errors.push(`${where}.${field}: 配列である必要があります`); return; }
+  // label はコードが読まない説明用（既存カードが書いている）
+  const keys = ["label", "timing", "maxPerTurn", "filter", "condition", ...(needsZone ? ["zone"] : [])];
   list.forEach((p, i) => {
-    const w = `${where}.summonFrom[${i}]`;
+    const w = `${where}.${field}[${i}]`;
     if (!p || typeof p !== "object") { errors.push(`${w}: オブジェクトである必要があります`); return; }
-    if (!SUMMON_ZONES.has(p.zone)) errors.push(`${w}: zone は ${[...SUMMON_ZONES].join("/")} のいずれか`);
+    for (const k of Object.keys(p)) if (!keys.includes(k)) errors.push(`${w}: 未知のキー "${k}"（綴り違い？）`);
+    if (needsZone && !SUMMON_ZONES.has(p.zone)) errors.push(`${w}: zone は ${[...SUMMON_ZONES].join("/")} のいずれか`);
     if (p.timing && !ACTIVATED_TIMINGS.has(p.timing)) errors.push(`${w}: 未知の timing "${p.timing}"`);
     if (p.maxPerTurn != null && typeof p.maxPerTurn !== "number") errors.push(`${w}: maxPerTurn は数値`);
+    checkFilterKeys(p.filter, w);
+    // 継続能力なので相手の盤面は見られない（allowBothSides は既定の false）
+    checkCondition(p.condition, w);
   });
 }
 function checkEffect(eff, where) {
@@ -449,7 +458,7 @@ function checkTrigger(tr, where) {
   for (const k of ["paid", "manaTapped"]) {
     if (tr[k] == null) continue;
     if (typeof tr[k] !== "boolean") errors.push(`${where}(${tr.on}): ${k} は真偽値`);
-    if (!["creaturePutBz","castSpell"].includes(tr.on)) errors.push(`${where}(${tr.on}): ${k} は on:"creaturePutBz" / "castSpell" でのみ使えます`);
+    if (!["creaturePutBz","castSpell","play"].includes(tr.on)) errors.push(`${where}(${tr.on}): ${k} は on:"creaturePutBz" / "castSpell" / "play" でのみ使えます`);
   }
   if (tr.effect) errors.push(`${where}(${tr.on}): 旧記法 effect（effects へ）`);
   if (tr.oncePerTurn != null && typeof tr.oncePerTurn !== "boolean") errors.push(`${where}(${tr.on}): oncePerTurn は真偽値`);
@@ -505,7 +514,8 @@ function checkAbilityFields(obj, where) {
   for (const k of obj.hyperKeywords || []) if (!KEYWORDS.has(k)) errors.push(`${where}: 未知のhyperKeyword "${k}"`);
   for (const tr of obj.triggers || []) checkTrigger(tr, where);
   if (obj.activated) checkActivated(obj.activated, where);
-  if (obj.summonFrom) checkSummonFrom(obj.summonFrom, where);
+  if (obj.summonFrom) checkPermissions(obj.summonFrom, where, "summonFrom", { needsZone: true });
+  if (obj.freeCast) checkPermissions(Array.isArray(obj.freeCast) ? obj.freeCast : [obj.freeCast], where, "freeCast");
   if (obj.replaceLose) {
     if (!Array.isArray(obj.replaceLose)) errors.push(`${where}.replaceLose: 配列である必要があります`);
     else obj.replaceLose.forEach((r, i) => {
@@ -785,13 +795,6 @@ function checkAbilityFields(obj, where) {
         else for (const cv of rc.civs) if (!CIVS.has(cv)) errors.push(`${where}.recycle.civs: 未知のciv "${cv}"`);
       }
     }
-  }
-  // freeCast: コストを支払わずにプレイできる許可（バトルゾーン／表向きシールドで有効）
-  const fcs = obj.freeCast == null ? [] : (Array.isArray(obj.freeCast) ? obj.freeCast : [obj.freeCast]);
-  for (const fc of fcs) {
-    if (typeof fc !== "object" || fc == null) { errors.push(`${where}.freeCast: オブジェクトで書いてください`); continue; }
-    if (fc.timing != null && !["ownTurn", "any"].includes(fc.timing)) errors.push(`${where}.freeCast: 未知のtiming "${fc.timing}"`);
-    if (fc.filter != null && typeof fc.filter !== "object") errors.push(`${where}.freeCast: filter はオブジェクト`);
   }
   const cr = obj.costReduce;
   if (cr) {

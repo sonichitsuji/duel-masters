@@ -960,30 +960,50 @@ export function maxEvolutionBases(card, ownerState) {
 // ===========================
 export const SUMMON_ZONES = ["grave", "mana"];
 
-// 今この瞬間に有効な召喚許可を集める。isOwnTurn=false なら timing:"any" のものだけ。
-export function collectSummonPermissions(ownerState, isOwnTurn) {
+// バトルゾーン＋表向きシールドのカードが配る「許可」を集める共通処理。
+// summonFrom（墓地・マナから召喚してよい）と freeCast（コストを支払わずに実行してよい）は
+// 集め方も絞り方も同じなので1本にまとめる。
+//   timing     … "ownTurn"(既定) / "any"。isOwnTurn=false なら "any" のものだけ
+//   condition  … 「〜であれば」。継続能力なので相手の盤面は見られない（who:"self" 相当）
+//   maxPerTurn … 「そのターンに◯回まで」。回数は key で数える（→ *PermissionFor の usedCounts）
+//   key        … `${uid}#<tag><i>`。カード1枚ごとに別勘定になる（同名2枚はそれぞれ使える）
+// accept: 許可そのものの妥当性（summonFrom の zone など）。extra: そのターン限りの許可を持つ状態のキー
+function collectPermissions(ownerState, isOwnTurn, field, tag, { accept, extra } = {}) {
   if (!ownerState) return [];
   const out = [];
-  const add = (perm, key) => {
-    if (!perm?.zone || !SUMMON_ZONES.includes(perm.zone)) return;
+  const add = (perm, key, granter) => {
+    if (!perm || typeof perm !== "object") return;
     if ((perm.timing || "ownTurn") === "ownTurn" && !isOwnTurn) return;
+    if (accept && !accept(perm)) return;
+    if (perm.condition && !checkGrantCondition(perm.condition, ownerState, granter)) return;
     out.push({ ...perm, key });
   };
-  const fromCard = c => effectiveCard(c).summonFrom?.forEach((p, i) => add(p, `${c.uid}#sf${i}`));
+  const fromCard = c => {
+    const v = effectiveCard(c)[field];
+    if (!v) return;
+    (Array.isArray(v) ? v : [v]).forEach((p, i) => add(p, `${c.uid}#${tag}${i}`, c));
+  };
   for (const c of ownerState.battle || []) fromCard(c);
   for (const c of ownerState.shields || []) if (c.faceUp) fromCard(c);
-  (ownerState.turnSummonFrom || []).forEach((p, i) => add(p, `turn#sf${i}`));
+  if (extra) (ownerState[extra] || []).forEach((p, i) => add(p, `turn#${tag}${i}`, null));
   return out;
+}
+
+// maxPerTurn の残り枠があるか。summonFrom と freeCast で共通
+const permHasRoom = (p, usedCounts) => p.maxPerTurn == null || (usedCounts[p.key] || 0) < p.maxPerTurn;
+
+// 今この瞬間に有効な召喚許可を集める。
+export function collectSummonPermissions(ownerState, isOwnTurn) {
+  return collectPermissions(ownerState, isOwnTurn, "summonFrom", "sf", {
+    accept: p => !!p.zone && SUMMON_ZONES.includes(p.zone), extra: "turnSummonFrom" });
 }
 
 // card（zone にあるカード）を召喚できる許可を1つ返す。無ければ null。
 // usedCounts: { [perm.key]: そのターンに使った回数 }
 export function summonPermissionFor(card, zone, perms, usedCounts = {}) {
   if (!card || !isCreatureSide(card)) return null;   // ツインパクトはクリーチャー側で召喚できる
-  return perms.find(p =>
-    p.zone === zone &&
-    (p.maxPerTurn == null || (usedCounts[p.key] || 0) < p.maxPerTurn) &&
-    matchCardFilter(card, p.filter)
+  return (perms || []).find(p =>
+    p.zone === zone && permHasRoom(p, usedCounts) && matchCardFilter(card, p.filter)
   ) || null;
 }
 
@@ -1327,29 +1347,17 @@ export function computeGrantedRaces(card, battleZone, ownerState) {
 // 「自分は呪文をコストを支払わずに唱えてもよい」のような継続能力。
 // バトルゾーン＋表向きシールドのカードから集める（summonFrom と同じ有効範囲）。
 // 「〜してもよい」なので、通常どおりコストを払ってプレイすることも選べる。
-//   freeCast: { filter?: {…}, timing?: "ownTurn"(既定)|"any" }
+//   freeCast: { filter?, timing?: "ownTurn"(既定)|"any", maxPerTurn?, condition? }
 // ===========================
 export function collectFreeCastPermissions(ownerState, isOwnTurn) {
-  if (!ownerState) return [];
-  const out = [];
-  const add = (perm, key) => {
-    if ((perm?.timing || "ownTurn") === "ownTurn" && !isOwnTurn) return;
-    out.push({ ...perm, key });
-  };
-  const fromCard = c => {
-    const fc = effectiveCard(c).freeCast;
-    if (!fc) return;
-    (Array.isArray(fc) ? fc : [fc]).forEach((p, i) => add(p, `${c.uid}#fc${i}`));
-  };
-  for (const c of ownerState.battle || []) fromCard(c);
-  for (const c of ownerState.shields || []) if (c.faceUp) fromCard(c);
-  return out;
+  return collectPermissions(ownerState, isOwnTurn, "freeCast", "fc");
 }
 
-// card をコストを支払わずにプレイできる許可を1つ返す。無ければ null。
-export function freeCastPermissionFor(card, perms) {
+// card をコストを支払わずに実行できる許可を1つ返す。無ければ null。
+// usedCounts: { [perm.key]: そのターンに使った回数 }（summonPermissionFor と同じ）
+export function freeCastPermissionFor(card, perms, usedCounts = {}) {
   if (!card) return null;
-  return (perms || []).find(p => matchCardFilter(card, p.filter)) || null;
+  return (perms || []).find(p => permHasRoom(p, usedCounts) && matchCardFilter(card, p.filter)) || null;
 }
 
 // 「相手が自分のクリーチャーを選ぶ時、選ばれない」
