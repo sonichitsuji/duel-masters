@@ -33,7 +33,7 @@ import { StepIndicator } from "../components/BoardWidgets";
 const DEFAULT_TRIGGER_SCOPE = {
   creaturePutBz:"this", leave:"this", destroyed:"this", battleDestroy:"this", attack:"this", attackEnd:"this",
   battleWin:"this", battle:"this", break:"this",
-  castSpell:"self", draw:"self", discard:"self", shieldAdded:"self", shieldLeave:"self",
+  play:"self", castSpell:"self", draw:"self", discard:"self", shieldAdded:"self", shieldLeave:"self",
   startOfTurn:"self", endOfTurn:"self",
 };
 // このターン何回やったかを数えるイベント → プレイヤー状態のキー。
@@ -214,6 +214,7 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
   const stateRef=useRef({p1,p2});
   stateRef.current={p1,p2};
   const fireTriggerRef=useRef();
+  const firePlayRef=useRef();
   const fireShieldTriggersRef=useRef();
   const onTargetedRef=useRef();
   const enqueueEffectRef=useRef();
@@ -431,6 +432,15 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
             setTimeout(() => putCreatureBzRef.current(e.ownerPid, e.card, e.method, { paid: !!e.paid, manaTapped: e.manaTapped || 0 }), 0);
           }
         });
+      }
+      // 効果でカードを実行した時（「コストを支払わずに実行してもよい」でそう実行した）。
+      // 呪文・クリーチャー・タマシード・城を区別せず1本で拾うので、castSpell / creatureEnteredBz には
+      // 相乗りしない（castSpell は単数で上書きされ、creatureEnteredBz はクリーチャーだけに絞られるため）
+      if (updatedCtx.playedCards && updatedCtx.playedCards.length) {
+        const list = updatedCtx.playedCards;
+        delete updatedCtx.playedCards;
+        list.forEach(e => setTimeout(() => firePlayRef.current(e.ownerPid, e.card,
+          { paid: !!e.paid, manaTapped: e.manaTapped || 0, fromZone: e.fromZone || "hand" }), 0));
       }
       // 「このクリーチャーの『出た時』能力を1つ使う」（～歴史ある王騎士～ の超魂X）
       if (updatedCtx.usePlayTrigger) {
@@ -672,7 +682,8 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
   // カードはいったんバトルゾーンに置かれてからここへ来る（呼び出し元が state を更新してから呼ぶ）。
   // cip の発火がこの1か所に集まっているので、置換した時は「誘発を止めて行き先へ移す」だけで
   // 「出なかったこと」にできる。
-  // paid:「コストを支払って出したか」。method（召喚か、効果で出したか）とは独立した軸で、
+  // paid:「コストを支払って出したか」。method（召喚したか＝"summon"、そうでないか＝"put"）とは
+  // 独立した軸で、
   // 「S・トリガー＝召喚だが未払い」「D・D・D＝召喚で支払い済み」のように組み合わさる
   // manaTapped は実際にタップしたマナゾーンのカードの枚数（コスト0や軽減で0枚のこともある）
   const putCreatureBz=(ownerPid,card,method,{fromHyper=false, paid=false, manaTapped=0}={})=>{
@@ -788,7 +799,7 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
   // 攻撃型: attack（opts.sourcePid, opts.attackerUid）
   // 離脱カード固有型: leave/destroyed/battleDestroy（opts.card, opts.ownerPid）
   // 汎用トリガー・ディスパッチャ
-  // event: creaturePutBz/castSpell/leave/destroyed/battleDestroy/attack/draw/discard/shieldAdded/shieldLeave/endOfTurn
+  // event: play/creaturePutBz/castSpell/leave/destroyed/battleDestroy/attack/draw/discard/shieldAdded/shieldLeave/endOfTurn
   // ev: { sourcePid, subjectCard?, method?("summon"|"put"), firstThisTurn? }
   const fireTrigger=(event,evIn={})=>{
     const cur=stateRef.current;
@@ -846,6 +857,14 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
     offerHandPlays(event,ev);
   };
   fireTriggerRef.current=fireTrigger;
+  // カードを実行した時（＝プレイした時）の入口。putCreatureBz / putShields と同じ作法で、
+  // 「play はここからしか発火しない」を保つ。
+  // 実行＝召喚する／唱える／タマシード・城・フィールドを使うこと。コストを支払わない実行も、
+  // 効果による実行も含む。**革命チェンジ・侵略・Jクライムの入れ替えと、効果で「出す」ことは含まない**
+  // （出てはいるが実行していない）。出る時の置換で出られなくても、実行はしたので誘発する。
+  const firePlay=(ownerPid,card,{paid=false,manaTapped=0,fromZone="hand"}={})=>
+    fireTriggerRef.current("play",{ sourcePid:ownerPid, subjectCard:card, fromZone, paid, manaTapped });
+  firePlayRef.current=firePlay;
   fireShieldTriggersRef.current=fireShieldTriggers;
   attackingUidRef.current=attackingUid;
 
@@ -991,6 +1010,8 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
       handleRevChangeExec(card,attacker,intent);
       return;
     }
+    // ここから下は入れ替え（革命チェンジ・侵略・Jクライム）ではない＝実行にあたる宣言型プレイ。
+    // S・トリガー／鬼エンド／D・D・D／アタック・チャンス／ニンジャ・ストライクがここを通る
     const face=play.face||card;
     const setSelf=pid==="p1"?setP1:setP2;
     const isCreature=isCreatureSide(face);
@@ -1035,6 +1056,7 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
       queueSpellAfterCast({pid,card,face,fromZone:"hand",to:isCharger?"mana":"grave",afterId});
       setTimeout(()=>fireTriggerRef.current("castSpell", { sourcePid:pid, subjectCard:card, fromZone:"hand", method:"cast", paid, manaTapped }), 0);
     }
+    setTimeout(()=>firePlayRef.current(pid,card,{ paid, manaTapped, fromZone:play.fromZone||"hand" }), 0);
     // 宣言した残りは pending に積んであるので、リゾルバが改めて選ばせる
   };
   // モーダルで「プレイする」を押した時。宣言したぶんを1枚ずつ pending に積む。
@@ -1288,9 +1310,10 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
     if(fromZone==="hand") newHand=activeState.hand.filter((_,i)=>i!==idx);
     else if(fromZone==="grave") newGrave=activeState.grave.filter((_,i)=>i!==idx);
     else if(fromZone==="mana") newMana=newMana.filter(c=>c.uid!==card.uid);
-    if(permKey) setSummonUsed(u=>({...u,[permKey]:(u[permKey]||0)+1}));
     const isCastle=card.type==="castle";
     const effectiveSide=twinpactSide==="spell"?card.spellSide:card;
+    // クリーチャーは putDeny（出せない）の後ろで数える。それ以外は中止されないのでここで数える
+    if(permKey&&!isCreatureSide(card)) setSummonUsed(u=>({...u,[permKey]:(u[permKey]||0)+1}));
     if(isCastle){
       // G城: 表向きの新しいシールドとしてシールドゾーンへ
       const newShields=[...activeState.shields,{...card,tapped:false,faceUp:true}];
@@ -1306,6 +1329,8 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
       const isCre=isCreatureSide(card);
       const putDeny=isCre?creaturePutDeny(stateRef.current,active,fromZone,card):null;
       if(putDeny){ addLog(`${active}: ${putDeny}`);setMessage(putDeny);return true; }
+      // 「そのターンに◯回まで」の消費は、中止されないと決まってから数える
+      if(permKey) setSummonUsed(u=>({...u,[permKey]:(u[permKey]||0)+1}));
       const isSpeed=effectiveSide.keywords?.includes("speedAttacker");
       // クリーチャー側でプレイされたツインパクトもクリーチャーとして扱う（召喚酔い・出た時の誘発）
       const isCreature=isCreatureSide(card);
@@ -1356,6 +1381,9 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
       // 汎用トリガー: 呪文を唱えた時
       setTimeout(()=>fireTrigger("castSpell", { sourcePid:active, subjectCard:card, fromZone:isRecycleCast?"grave":"hand", method:"cast", paid, manaTapped }), 0);
     }
+    // 手札／墓地／マナからの通常プレイ。クリーチャー・呪文・タマシード・フィールド・城を
+    // ここ1か所でまとめて拾う（失敗する経路はどれもこの手前で抜けている）
+    setTimeout(()=>firePlayRef.current(active,card,{ paid, manaTapped, fromZone:isRecycleCast?"grave":fromZone }), 0);
     return true;
   };
   // 革命チェンジ。攻撃先はすでに決まっているので、入れ替えたクリーチャーが
@@ -1372,8 +1400,9 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
     setActiveState(s=>({...s,battle:newBattle,hand:s.hand.filter(c=>c.uid!==handCard.uid)}));
     addLog(`[侵略] ${attacker.name} の上に「${handCard.name}」を重ねた（攻撃継続）`);
     maybeFlagCantAttack([handCard.uid],setActiveState,otherState.battle);
-    // 重ねて出たので cip は誘発する（進化と同じ）
-    setTimeout(()=>putCreatureBzRef.current(active,put,"summon"),0);
+    // 重ねて出たので cip は誘発する（進化と同じ）。ただし method は "put"：
+    // 侵略は「重ねて出す」であって召喚ではないので、「実行した」ことにはならない
+    setTimeout(()=>putCreatureBzRef.current(active,put,"put"),0);
     setAttackingUid(handCard.uid);
     // 重ねた後のクリーチャーで「攻撃する時」が誘発する。攻撃の回数と、
     // 宣言型プレイはこの攻撃で既に済んでいる（→ swapped）
@@ -1396,8 +1425,9 @@ export function BattleScreen({p1DeckIds,p2DeckIds,p1HyperIds,p2HyperIds,cardDb,o
     }));
     addLog(`[${handPlayLabel(kind)}] ${attacker.name} → ${newCard.name}（攻撃継続）`);
     maybeFlagCantAttack([newCard.uid],setActiveState,otherState.battle);
-    // 入れ替わって出たクリーチャーの「出た時」。入れ替えなのでコストは支払わない（paid は既定の false）
-    setTimeout(()=>putCreatureBzRef.current(active,put,"summon"),0);
+    // 入れ替わって出たクリーチャーの「出た時」。入れ替えなのでコストは支払わない（paid は既定の false）。
+    // method は "put"：入れ替えは召喚ではないので、「実行した」ことにはならない
+    setTimeout(()=>putCreatureBzRef.current(active,put,"put"),0);
     onSwapped?.(newBattle);
     setAttackingUid(newCard.uid);
     // 入れ替わった後のクリーチャーで「攻撃する時」が誘発する。

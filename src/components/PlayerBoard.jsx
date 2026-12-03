@@ -53,17 +53,20 @@ export function PlayerBoard({pid,state,setState,otherState,setOtherState,isActiv
   );
   // コストを支払わずにプレイできるか（アカシック3の「呪文をコストを支払わずに唱えてもよい」等）。
   // ツインパクトは呪文面が対象になることがあるので、両面で判定する。
+  // 回数は summonFrom と同じ summonUsed で数える（鍵が #fc / #sf で分かれている）
   const freeCastPerms=collectFreeCastPermissions(state,isActive);
-  const freeCastPerm=selectedCard&&!spellDeny?(
-    freeCastPermissionFor(selectedCard.type==="twinpact"?{ ...selectedCard, side:"creature" }:selectedCard,freeCastPerms)
-    ||(selectedCard.type==="twinpact"
-      ?freeCastPermissionFor({ ...selectedCard, ...selectedCard.spellSide, uid:selectedCard.uid, side:"spell" },freeCastPerms)
-      :null)
-  ):null;
-  // 呪文面だけが許可に合致するツインパクトは、呪文として唱える
+  const freeCastFor=c=>freeCastPermissionFor(c,freeCastPerms,summonUsed||{});
+  const twinCreatureFace=c=>({ ...c, side:"creature" });
+  const twinSpellFace=c=>({ ...c, ...c.spellSide, uid:c.uid, side:"spell" });
+  const freeCastCre=selectedCard&&!spellDeny
+    ?freeCastFor(selectedCard.type==="twinpact"?twinCreatureFace(selectedCard):selectedCard):null;
+  const freeCastSpl=selectedCard?.type==="twinpact"&&!spellDeny?freeCastFor(twinSpellFace(selectedCard)):null;
+  const freeCastPerm=freeCastCre||freeCastSpl;
+  // 呪文面だけが許可に合致するツインパクトは、呪文として唱える。
+  // 両面とも合致するなら、通常のプレイと同じように面を選ばせる（→ handleFreeCastPlay）
+  const freeCastBothSides=!!(freeCastCre&&freeCastSpl);
   const freeCastSide=selectedCard?.type==="twinpact"&&freeCastPerm
-    ?(freeCastPermissionFor({ ...selectedCard, side:"creature" },freeCastPerms)?"creature":"spell")
-    :null;
+    ?(freeCastCre?"creature":"spell"):null;
   const selBattleCard=selBattle?state.battle.find(c=>c.uid===selBattle):null;
   // 墓地・マナからの召喚許可（summonFrom / turnSummonFrom）
   const summonPerms=collectSummonPermissions(state,isActive);
@@ -107,7 +110,7 @@ export function PlayerBoard({pid,state,setState,otherState,setOtherState,isActiv
 
   // G・ゼロ / freeCast の「コストを支払わないプレイ」。マナを1枚もタップせず、paid:false で出す
   // （コスト0のカードを普通にプレイするのは「0を支払った」なので、こちらは通さない）
-  const playWithoutPaying=(idx,side=null,baseUids=null)=>onPlayCard(idx, [], side, baseUids, "hand", null, false, false);
+  const playWithoutPaying=(idx,side=null,baseUids=null,permKey=null)=>onPlayCard(idx, [], side, baseUids, "hand", permKey, false, false);
   const handleHandClick=i=>{if(!isActive)return;setSelBattle(null);setSelHand(selHand===i?null:i);};
   const handleBattleClick=card=>{if(attackingUid&&!isActive){onAttackCreature(card.uid);return;}setSelHand(null);setSelBattle(selBattle===card.uid?null:card.uid);};
   const handleCharge=()=>{if(selHand===null)return;onChargeMana(selHand);setSelHand(null);};
@@ -154,13 +157,16 @@ export function PlayerBoard({pid,state,setState,otherState,setOtherState,isActiv
   };
 
   // コストを支払わずにプレイ（マナを1枚もタップしない）
-  const handleFreeCastPlay=()=>{
+  const handleFreeCastPlay=side=>{
     if(!freeCastPerm||selHand===null)return;
     const card=state.hand[selHand];
-    if(needsEvolutionSelect(card)){
-      if(!openEvolutionSelect({handIdx:selHand,card,freeCast:true}))return;
+    // 両面とも許可に合致するツインパクトは、通常のプレイと同じモーダルで面を選ばせる
+    if(freeCastBothSides&&!side){ setTwinPactModal({handIdx:selHand,card,freeCast:true}); return; }
+    const useSide=side||freeCastSide;
+    if(needsEvolutionSelect(useSide==="spell"?card.spellSide||card:card)){
+      if(!openEvolutionSelect({handIdx:selHand,card,freeCast:true,side:useSide,permKey:freeCastPerm.key}))return;
     }else{
-      const ok=playWithoutPaying(selHand,freeCastSide);
+      const ok=playWithoutPaying(selHand,useSide,null,freeCastPerm.key);
       if(ok!==false)setSelHand(null);
     }
   };
@@ -184,8 +190,13 @@ export function PlayerBoard({pid,state,setState,otherState,setOtherState,isActiv
       {twinPactModal&&(
         <TwinPactChoiceModal
           card={twinPactModal.card}
-          onSelectCreature={()=>{const{handIdx,card}=twinPactModal;setTwinPactModal(null);setManaPayModal({handIdx,card:{ ...card, side: "creature" },twinpactSide:"creature"});}}
-          onSelectSpell={()=>{const{handIdx,card}=twinPactModal;setTwinPactModal(null);setManaPayModal({handIdx,card:{ ...card, ...card.spellSide, uid: card.uid, grantKeywords: card.grantKeywords, side: "spell" },twinpactSide:"spell"});}}
+          onSelectCreature={()=>{const{handIdx,card,freeCast}=twinPactModal;setTwinPactModal(null);
+            // コストを支払わないプレイは支払いUIを挟まない（面だけ決めてそのまま実行する）
+            if(freeCast){handleFreeCastPlay("creature");return;}
+            setManaPayModal({handIdx,card:{ ...card, side: "creature" },twinpactSide:"creature"});}}
+          onSelectSpell={()=>{const{handIdx,card,freeCast}=twinPactModal;setTwinPactModal(null);
+            if(freeCast){handleFreeCastPlay("spell");return;}
+            setManaPayModal({handIdx,card:{ ...card, ...card.spellSide, uid: card.uid, grantKeywords: card.grantKeywords, side: "spell" },twinpactSide:"spell"});}}
           onCancel={()=>setTwinPactModal(null)}
         />
       )}
@@ -204,11 +215,12 @@ export function PlayerBoard({pid,state,setState,otherState,setOtherState,isActiv
           spec={evolutionSelectModal.spec}
           ownerState={state}
           onConfirm={baseUids=>{
-            const{handIdx,card,gZero,freeCast,zone,permKey}=evolutionSelectModal;
+            const{handIdx,card,gZero,freeCast,side,zone,permKey}=evolutionSelectModal;
             setEvolutionSelectModal(null);
-            // G・ゼロ / コストを支払わないプレイはマナを1枚もタップしないので支払いUIを挟まない
+            // G・ゼロ / コストを支払わないプレイはマナを1枚もタップしないので支払いUIを挟まない。
+            // permKey は「どの許可を使ったか」。G・ゼロはカード自身の能力なので持たない
             if(gZero||freeCast){
-              const ok=playWithoutPaying(handIdx,freeCast?freeCastSide:null,baseUids);
+              const ok=playWithoutPaying(handIdx,freeCast?(side||freeCastSide):null,baseUids,freeCast?permKey:null);
               if(ok!==false)setSelHand(null);
             }else{
               setManaPayModal({handIdx,card,evolutionBaseUids:baseUids,zone,permKey});

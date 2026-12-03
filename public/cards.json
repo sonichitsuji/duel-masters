@@ -6490,5 +6490,47 @@
       }
     ],
     "id": 158
+  },
+  {
+    "name": "アルケミック・プラチナム",
+    "race": "サイバーロード/ジ・アンサー",
+    "cost": 3,
+    "power": 1000,
+    "type": "creature",
+    "civ": "water",
+    "keywords": [
+      "justDiver"
+    ],
+    "effect": "ジャストダイバー（このクリーチャーが出た時、次の自分のターンのはじめまで、このクリーチャーは相手に選ばれず、攻撃されない）\n相手がカードを実行した時、自分はカードを1枚引いてもよい。\n自分の手札が13枚以上あれば、自分のターンに1度、水のカードを自分の手札からコストを支払わずに実行してもよい。",
+    "freeCast": [
+      {
+        "label": "自分の手札が13枚以上あれば、自分のターンに1度、水のカードを自分の手札からコストを支払わずに実行してもよい",
+        "maxPerTurn": 1,
+        "filter": {
+          "civ": "water"
+        },
+        "condition": {
+          "type": "cardCount",
+          "zone": "hand",
+          "min": 13
+        }
+      }
+    ],
+    "triggers": [
+      {
+        "on": "play",
+        "target": "opponent",
+        "optional": true,
+        "effects": [
+          {
+            "label": "カードを1枚引いてもよい",
+            "type": "drawCards",
+            "amount": 1,
+            "optional": true
+          }
+        ]
+      }
+    ],
+    "id": 159
   }
 ]

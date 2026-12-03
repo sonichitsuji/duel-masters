@@ -874,6 +874,10 @@ export function executeEffect(effect, selectedUids, context, ownerPid, p1, setP1
           }
           const zoneLabel = fromZone === "hand" ? "" : `${ZONE_LABELS[fromZone] || fromZone}から`;
           const freeLabel = effect.free ? "コストを支払わずに" : "";
+          // 効果による「実行」。呪文・クリーチャー・タマシード・城のどれでも同じ1本に積む
+          // （BattleScreen が on:"play" を撃つ。「出す」効果はここを通らないので含まれない）
+          ctx.playedCards = [...(ctx.playedCards || []),
+            { card, ownerPid: pidx, fromZone, paid: !effect.free, manaTapped: 0 }];
           if (playSide(effect, card) === "spell") {
             // ツインパクトは呪文面に差し替えて唱える（効果も呪文面のものを使う）
             const face = spellFace(card);

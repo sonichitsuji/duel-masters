@@ -273,6 +273,9 @@ export const EFFECT_SCHEMA = {
 export const TRIGGER_SCHEMA = {
   creaturePutBz: { label: "出た時（cip）", scope: "this", keys: ["method", "paid", "manaTapped"] },
   cast: { label: "唱えた時（呪文の本体）", scope: null, keys: [] },
+  // play:「カードを実行した時」。実行＝召喚する／唱える／タマシード・城・フィールドを使うこと。
+  // 実行手段は区別しないので method は書けない（paid / manaTapped は書ける）
+  play: { label: "カードを実行した時", scope: "self", keys: ["paid", "manaTapped"] },
   castSpell: { label: "呪文を唱えた時", scope: "self", keys: ["method", "paid", "manaTapped", "fromZone"] },
   attack: { label: "攻撃する時", scope: "this", keys: ["firstEachTurn", "attackTarget"] },
   attackEnd: { label: "攻撃の後で", scope: "this", keys: [] },
